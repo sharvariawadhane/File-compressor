@@ -3,15 +3,18 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>Compress2Go — File & Image Size Reducer</title>
-<link rel="stylesheet" href="style.css?v=2">
+<meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate">
+<meta http-equiv="Pragma" content="no-cache">
+<meta http-equiv="Expires" content="0">
+<title>Compress2Go — Custom DAA Compressor</title>
+<link rel="stylesheet" href="style.css?v=3">
 </head>
 <body>
 
 <div class="dashboard">
 <aside class="sidebar">
 <h2>Compress<span>2Go</span></h2>
-<p class="subtitle">FILE & IMAGE SIZE REDUCTION</p>
+<p class="subtitle">CUSTOM DAA FILE COMPRESSION</p>
 
 <nav>
 <a class="active" href="#compress-file">Compress file</a>
@@ -21,28 +24,28 @@
 
 <div class="sidebar-bottom">
 <p>Compress2Go</p>
-<small>Smaller files, native formats</small>
+<small>Custom block compression</small>
 </div>
 </aside>
 
 <main class="main-content">
 <header class="topbar">
 <div>
-<p class="eyebrow">WORKSPACE / SIZE REDUCTION</p>
-<h1>Reduce file and image sizes</h1>
-<p class="muted">Compress2Go keeps supported downloads in their original formats.</p>
+<p class="eyebrow">WORKSPACE / C2G1 DAA ENGINE</p>
+<h1>Compress files with a custom DAA codec</h1>
+<p class="muted">A custom block compressor uses LZ matches, dynamic programming, and rANS coding.</p>
 </div>
 <div class="status">
 <span class="status-dot"></span>
-Engine ready
+LZ · DP · rANS
 </div>
 </header>
 
 <section class="welcome">
 <div>
 <p class="eyebrow">COMPRESS2GO</p>
-<h2>Smaller files. Useful formats.</h2>
-<p>Reduce PDFs and general files, or optimize JPG, JPEG, PNG, and SVG images. Supported formats stay in their native file types.</p>
+<h2>Your algorithm. Byte-exact restore.</h2>
+<p>Compress PDFs, images, and other files into a custom .c2g archive. Choose exact restore, or request a native-format copy that downloads only when it is strictly smaller.</p>
 <a href="#compress-file" class="primary-button">Start compressing</a>
 </div>
 <div class="hero-icon">⇩</div>
@@ -72,17 +75,17 @@ Engine ready
 <div class="section-heading">
 <div>
 <h2>Compress file</h2>
-<p class="muted">PDFs are automatically optimized and remain .pdf; other files use a lossless .huf archive.</p>
+<p class="muted">Compress any file with the custom LZ + DP + rANS codec. The .c2g archive restores the original exactly.</p>
 </div>
-<span class="tag">PDF + general files</span>
+<span class="tag">Custom .c2g archive</span>
 </div>
 
 <label class="upload-area" for="fileInput" id="dropArea">
 <div class="upload-icon">↑</div>
-<h3>Drop a file to reduce its size</h3>
+<h3>Drop a file to create a .c2g archive</h3>
 <p>or click below to browse your computer</p>
 <span class="secondary-button">Choose file</span>
-<small>PDF stays .pdf automatically; other files download as restorable .huf archives</small>
+<small>PDFs and images are archived as files; decompression recreates the exact original file rather than an edited native-format document.</small>
 </label>
 
 <input type="file" id="fileInput" hidden>
@@ -101,13 +104,9 @@ Engine ready
     <label for="mode">Compression mode</label>
 
     <select id="mode">
-        <option value="compress">
-            Compress file (PDF stays .pdf; other files use .huf)
-        </option>
-
-        <option value="decompress">
-            Restore .huf file
-        </option>
+        <option value="compress">Create custom .c2g archive</option>
+        <option value="decompress-exact">Restore exact original</option>
+        <option value="decompress-optimized">Restore optimized native copy</option>
     </select>
 </div>
 
@@ -126,18 +125,18 @@ Select a file to get started.
 <section class="panel" id="compress-image">
 <div class="section-heading">
 <div>
-<h2>Compress image</h2>
-<p class="muted">Reduce image size while keeping the original JPG, JPEG, PNG, or SVG format.</p>
+<h2>Compress image file</h2>
+<p class="muted">Create a lossless .c2g archive, then choose exact restore or a smaller image copy. Optimized copies may reduce image quality or resolution.</p>
 </div>
 <span class="tag">JPG · JPEG · PNG · SVG</span>
 </div>
 
 <label class="upload-area" for="imageInput" id="imageDropArea">
 <div class="upload-icon">▧</div>
-<h3>Drop an image to reduce its size</h3>
+<h3>Drop an image to archive it</h3>
 <p>or click below to browse your computer</p>
 <span class="secondary-button">Choose image</span>
-<small>JPEG uses quality-based recompression; PNG is recompressed losslessly; SVG whitespace is safely minified</small>
+<small>Output is a custom .c2g archive; restore it to recover the exact original image.</small>
 </label>
 
 <input type="file" id="imageInput" accept=".jpg,.jpeg,.png,.svg,image/jpeg,image/png,image/svg+xml" hidden>
@@ -151,7 +150,7 @@ Select a file to get started.
 </div>
 
 <button id="imageCompressBtn" class="primary-button full-width" type="button" disabled>
-Compress image
+Archive image
 </button>
 
 <p id="imageMessage" class="message" role="status">
@@ -162,31 +161,31 @@ Supported formats: JPG, JPEG, PNG, SVG.
 <section class="panel" id="algorithms">
 <div class="section-heading">
 <div>
-<h2>How Compress2Go reduces size</h2>
-<p class="muted">Choose a workflow based on your file type.</p>
+<h2>How the custom codec works</h2>
+<p class="muted">The compression and entropy-coding logic is implemented in C++.</p>
 </div>
 </div>
 
 <div class="algorithm-grid">
 <article class="algorithm-card">
 <span class="algorithm-number">01</span>
-<h3>PDF optimization</h3>
-<p>Rebuilds PDF streams and can recompress embedded images while keeping the PDF extension.</p>
-<span class="tag">Native PDF</span>
+<h3>Hash-chain match search</h3>
+<p>Searches recent positions for repeated byte sequences, using a bounded candidate list and a maximum 64 KiB block window.</p>
+<span class="tag">LZ matches · greedy search</span>
 </article>
 
 <article class="algorithm-card">
 <span class="algorithm-number">02</span>
-<h3>JPEG recompression</h3>
-<p>Re-encodes JPG and JPEG images at a smaller quality setting while retaining image metadata.</p>
-<span class="tag">JPG · JPEG</span>
+<h3>Dynamic-programming parser</h3>
+<p>Compares estimated literal and match costs from each byte position, then backtracks to choose a low-cost token sequence.</p>
+<span class="tag">DP · bounded block parsing</span>
 </article>
 
 <article class="algorithm-card">
 <span class="algorithm-number">03</span>
-<h3>PNG and SVG optimization</h3>
-<p>Recompresses PNG image data losslessly and removes safe SVG formatting whitespace.</p>
-<span class="tag">PNG · SVG</span>
+<h3>rANS entropy coding</h3>
+<p>Builds a per-block frequency model and encodes literals and match markers with asymmetric numeral systems. Raw blocks are used when coding would grow them.</p>
+<span class="tag">rANS · adaptive blocks</span>
 </article>
 </div>
 </section>
@@ -209,6 +208,6 @@ Compress2Go · Reduce file and image sizes
 </main>
 </div>
 
-<script src="script.js?v=5"></script>
+<script src="script.js?v=10"></script>
 </body>
 </html>

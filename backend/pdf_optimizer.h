@@ -2,14 +2,15 @@
 #ifndef PDF_OPTIMIZER_H
 #define PDF_OPTIMIZER_H
 
+#include <array>
 #include <iostream>
 #include <fstream>
 #include <string>
 #include <filesystem>
 #include <cstdlib>
 #include <cstdint>
-#include <limits>
 #include <system_error>
+#include <vector>
 
 namespace PdfOptimizer {
 
@@ -22,6 +23,24 @@ struct Result {
     uint64_t outputSize = 0;
     std::string error;
 };
+
+struct Candidate {
+    fs::path path;
+    uint64_t size = 0;
+};
+
+inline Candidate selectSmallestCandidate(
+    const std::vector<Candidate>& candidates
+) {
+    Candidate best;
+    for (const Candidate& candidate : candidates) {
+        if (candidate.size > 0 &&
+            (best.path.empty() || candidate.size < best.size)) {
+            best = candidate;
+        }
+    }
+    return best;
+}
 
 // Quote file paths for Windows command-line execution.
 inline std::string quoteArgument(const std::string& value) {
@@ -135,18 +154,13 @@ inline Result optimize(
     const std::string candidatePrefix = input.filename().string();
     fs::path candidate1 =
         tempDirectory / (candidatePrefix + "_candidate_fast.pdf");
-
     fs::path candidate2 =
         tempDirectory / (candidatePrefix + "_candidate_max.pdf");
-
-    fs::path candidate3 =
-        tempDirectory / (candidatePrefix + "_candidate_images.pdf");
-
     std::error_code ec;
 
+    std::vector<fs::path> candidatePaths = {candidate1, candidate2};
     fs::remove(candidate1, ec);
     fs::remove(candidate2, ec);
-    fs::remove(candidate3, ec);
 
     // Strategy 1:
     // Generate object streams and compress uncompressed streams.
@@ -166,54 +180,48 @@ inline Result optimize(
         quoteArgument(input.string()) + " " +
         quoteArgument(candidate2.string());
 
-    // Recompress images with JPEG quality reduction when it saves space.
-    std::string command3 =
-        "qpdf --object-streams=generate "
-        "--stream-data=compress "
-        "--recompress-flate "
-        "--compression-level=9 "
-        "--optimize-images "
-        "--jpeg-quality=75 " +
-        quoteArgument(input.string()) + " " +
-        quoteArgument(candidate3.string());
-
     execute(command1);
     execute(command2);
-    execute(command3);
 
-    uint64_t bestSize = std::numeric_limits<uint64_t>::max();
+    // Compare several image qualities and keep the smallest valid candidate.
+    const std::array<unsigned int, 4> jpegQualities = {75, 50, 30, 15};
+    for (unsigned int quality : jpegQualities) {
+        const fs::path candidate = tempDirectory /
+            (candidatePrefix + "_candidate_images_q" +
+             std::to_string(quality) + ".pdf");
+        candidatePaths.push_back(candidate);
+        fs::remove(candidate, ec);
 
-    fs::path bestCandidate;
-
-    // Evaluate candidate 1.
-    if (fs::exists(candidate1) && validatePDF(candidate1)) {
-        uint64_t size = getFileSize(candidate1);
-
-        if (size > 0 && size < bestSize) {
-            bestSize = size;
-            bestCandidate = candidate1;
-        }
+        const std::string command =
+            "qpdf --object-streams=generate "
+            "--stream-data=compress "
+            "--recompress-flate "
+            "--compression-level=9 "
+            "--optimize-images "
+            "--jpeg-quality=" + std::to_string(quality) + " " +
+            quoteArgument(input.string()) + " " +
+            quoteArgument(candidate.string());
+        execute(command);
     }
 
-    // Evaluate candidate 2.
-    if (fs::exists(candidate2) && validatePDF(candidate2)) {
-        uint64_t size = getFileSize(candidate2);
-
-        if (size > 0 && size < bestSize) {
-            bestSize = size;
-            bestCandidate = candidate2;
-        }
+    std::vector<Candidate> validCandidates;
+    const auto considerCandidate = [&](const fs::path& path) {
+        if (!fs::exists(path) || !validatePDF(path)) return;
+        const uint64_t size = getFileSize(path);
+        if (size > 0) validCandidates.push_back({path, size});
+    };
+    considerCandidate(candidate1);
+    considerCandidate(candidate2);
+    for (size_t i = 2; i < candidatePaths.size(); ++i) {
+        considerCandidate(candidatePaths[i]);
     }
+    const auto removeCandidates = [&]() {
+        for (const fs::path& path : candidatePaths) fs::remove(path, ec);
+    };
 
-    // Evaluate candidate 3, which may reduce embedded image quality.
-    if (fs::exists(candidate3) && validatePDF(candidate3)) {
-        uint64_t size = getFileSize(candidate3);
-
-        if (size > 0 && size < bestSize) {
-            bestSize = size;
-            bestCandidate = candidate3;
-        }
-    }
+    const Candidate best = selectSmallestCandidate(validCandidates);
+    const uint64_t bestSize = best.size;
+    const fs::path bestCandidate = best.path;
 
     // If optimization increases size, return original unchanged.
     if (bestCandidate.empty() ||
@@ -221,9 +229,7 @@ inline Result optimize(
 
         if (!copyFile(input, output)) {
             result.error = "Could not copy original PDF.";
-            fs::remove(candidate1, ec);
-            fs::remove(candidate2, ec);
-            fs::remove(candidate3, ec);
+            removeCandidates();
             return result;
         }
 
@@ -233,9 +239,7 @@ inline Result optimize(
     else {
         if (!copyFile(bestCandidate, output)) {
             result.error = "Could not save optimized PDF.";
-            fs::remove(candidate1, ec);
-            fs::remove(candidate2, ec);
-            fs::remove(candidate3, ec);
+            removeCandidates();
             return result;
         }
 
@@ -243,9 +247,7 @@ inline Result optimize(
         result.reduced = true;
     }
 
-    fs::remove(candidate1, ec);
-    fs::remove(candidate2, ec);
-    fs::remove(candidate3, ec);
+    removeCandidates();
 
     // Validate the final output.
     if (!validatePDF(output)) {

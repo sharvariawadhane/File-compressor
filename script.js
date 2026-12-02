@@ -1,14 +1,4 @@
-
-// =====================================================
-// COMPRESS2GO
-// File and image size reduction
-// =====================================================
-
 const API_BASE = "http://localhost:8080";
-
-// -----------------------------------------------------
-// DOM ELEMENTS
-// -----------------------------------------------------
 
 const fileInput = document.getElementById("fileInput");
 const dropArea = document.getElementById("dropArea");
@@ -28,362 +18,136 @@ const removeImageBtn = document.getElementById("removeImage");
 const imageCompressBtn = document.getElementById("imageCompressBtn");
 const imageMessage = document.getElementById("imageMessage");
 
-const modeEl = document.getElementById("mode");
-
+const modeSelector = document.getElementById("mode");
 const historyList = document.getElementById("historyList");
-
 const filesCountEl = document.getElementById("filesCount");
 const originalSizeEl = document.getElementById("originalSize");
 const spaceSavedEl = document.getElementById("spaceSaved");
 const savedPercentEl = document.getElementById("savedPercent");
 
-// -----------------------------------------------------
-// STATE
-// -----------------------------------------------------
-
 let selectedFile = null;
-
-let totals = {
-    count: 0,
-    orig: 0,
-    saved: 0
-};
-
-let isCompressing = false;
 let selectedImage = null;
+let isCompressing = false;
 let isCompressingImage = false;
-let operationMode = "compress";
-
-// Keep download URLs alive for history downloads.
-const downloadUrls = new Set();
-
-// -----------------------------------------------------
-// VALIDATE REQUIRED HTML ELEMENTS
-// -----------------------------------------------------
-
-const requiredElements = {
-    fileInput,
-    dropArea,
-    fileDetails,
-    fileNameEl,
-    fileSizeEl,
-    compressBtn,
-    message,
-    imageInput,
-    imageDropArea,
-    imageDetails,
-    imageFileNameEl,
-    imageFileSizeEl,
-    imageCompressBtn,
-    imageMessage
-};
-
-for (const [name, element] of Object.entries(requiredElements)) {
-    if (!element) {
-        console.error(`Missing HTML element: ${name}`);
-    }
-}
-
-// -----------------------------------------------------
-// UTILITY FUNCTIONS
-// -----------------------------------------------------
+let totals = { count: 0, original: 0, saved: 0 };
 
 function formatBytes(bytes) {
-    if (bytes < 1024) {
-        return `${bytes} B`;
-    }
-
-    if (bytes < 1024 * 1024) {
-        return `${(bytes / 1024).toFixed(2)} KB`;
-    }
-
+    if (bytes < 1024) return `${bytes} B`;
+    if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(2)} KB`;
     return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
 }
 
-function getMode(file = selectedFile) {
-    const selector =
-        modeEl && modeEl.tagName === "SELECT"
-            ? modeEl
-            : document.getElementById("operationMode");
-
-    const selected = selector?.value?.toLowerCase();
-
-    if (selected === "decompress") {
-        return "decompress";
-    }
-
-    if (selected === "pdf") {
-        return "pdf";
-    }
-
-    if (file && file.name.toLowerCase().endsWith(".pdf")) {
-        return "pdf";
-    }
-
-    return "compress";
+function isC2gFile(name) {
+    return /\.c2g$/i.test(name);
 }
 
-function getDownloadName(file, mode) {
-    if (mode === "pdf") {
-        return file.name.replace(/\.pdf$/i, "") + "_optimized.pdf";
-    }
-
-    if (mode === "image") {
-        const extensionStart = file.name.lastIndexOf(".");
-        return (
-            file.name.slice(0, extensionStart) +
-            "_compressed" +
-            file.name.slice(extensionStart)
-        );
-    }
-
-    if (mode === "compress") {
-        return file.name + ".huf";
-    }
-
-    return file.name.replace(/\.huf$/i, "") || "restored_file";
+function getArchiveName(file) {
+    return `${file.name}.c2g`;
 }
 
 function downloadBlob(blob, filename) {
     const url = URL.createObjectURL(blob);
-
-    downloadUrls.add(url);
-
     const link = document.createElement("a");
-
     link.href = url;
     link.download = filename;
-
     document.body.appendChild(link);
     link.click();
     link.remove();
-
     return url;
 }
 
-function showError(error) {
-    message.textContent = `Error: ${error.message}`;
-    console.error(error);
+function getMode() {
+    return modeSelector.value === "decompress-exact" ||
+        modeSelector.value === "decompress-optimized"
+        ? modeSelector.value
+        : "compress";
 }
 
-// -----------------------------------------------------
-// FILE SELECTION
-// -----------------------------------------------------
+function updateMode() {
+    const mode = getMode();
+    const restoring = mode !== "compress";
+    if (selectedFile &&
+        ((mode === "compress" && isC2gFile(selectedFile.name)) ||
+         (restoring && !isC2gFile(selectedFile.name)))) {
+        selectedFile = null;
+        fileInput.value = "";
+        fileDetails.hidden = true;
+    }
+
+    fileInput.accept = restoring ? ".c2g" : "*/*";
+    compressBtn.textContent = mode === "decompress-exact"
+        ? "Restore exact original"
+        : mode === "decompress-optimized"
+            ? "Restore optimized copy"
+            : "Create .c2g archive";
+    compressBtn.disabled = !selectedFile || isCompressing;
+    message.textContent =
+        mode === "decompress-exact"
+            ? "Choose a .c2g archive to recover the exact original bytes."
+            : mode === "decompress-optimized"
+                ? "Only smaller copies download. Image quality or resolution may be reduced; some files cannot be shrunk safely."
+                : "Choose any file to create a custom .c2g archive.";
+}
 
 function selectFile(file) {
     if (!file || isCompressing) return;
-
-    const mode = getMode(file);
-    const name = file.name.toLowerCase();
-
-    if (file.size === 0) {
-        message.textContent = "The selected file is empty.";
-        return;
+    if (isC2gFile(file.name)) {
+        modeSelector.value = "decompress-exact";
     }
-
-    if (mode === "decompress" && !name.endsWith(".huf")) {
-        message.textContent =
-            "Please select a compressed .huf file to decompress.";
-        return;
-    }
-
-    if (mode === "pdf" && !name.endsWith(".pdf")) {
-        message.textContent =
-            "Please select a PDF file.";
-        return;
-    }
-
-    if (mode === "compress" && name.endsWith(".huf")) {
-        message.textContent =
-            "Select a normal file for Huffman compression.";
+    const mode = getMode();
+    if ((mode !== "compress" && !isC2gFile(file.name)) ||
+        (mode === "compress" && isC2gFile(file.name))) {
+        message.textContent = mode !== "compress"
+            ? "Select a .c2g archive to restore."
+            : "Select a source file, not a .c2g archive.";
         return;
     }
 
     selectedFile = file;
-    setMode(mode);
-
     fileNameEl.textContent = file.name;
-
-    fileSizeEl.textContent =
-        `File size: ${formatBytes(file.size)}`;
-
+    fileSizeEl.textContent = `File size: ${formatBytes(file.size)}`;
     fileDetails.hidden = false;
-
-    compressBtn.disabled = false;
-
-    if (mode === "decompress") {
-        message.textContent = "Ready to restore your original file.";
-    }
-    else if (mode === "pdf") {
-        message.textContent =
-            "Ready to reduce this PDF; embedded image quality may change.";
-    }
-    else {
-        message.textContent =
-            "Ready to create a lossless .huf archive for this file.";
-    }
+    updateMode();
+    message.textContent = mode === "decompress-exact"
+        ? "Ready to restore the exact original file."
+        : mode === "decompress-optimized"
+            ? "Ready to create a strictly smaller native-format copy where safe."
+            : "Ready to compress this file with the custom DAA codec.";
 }
 
-// -----------------------------------------------------
-// MODE SELECTION
-// -----------------------------------------------------
+fileInput.addEventListener("change", () => selectFile(fileInput.files[0]));
+modeSelector.addEventListener("change", updateMode);
 
-let modeSelector =
-    modeEl && modeEl.tagName === "SELECT"
-        ? modeEl
-        : document.getElementById("operationMode");
-
-// Create selector if HTML does not already contain one.
-if (!modeSelector) {
-    modeSelector = document.createElement("select");
-    modeSelector.id = "operationMode";
-
-    modeSelector.innerHTML = `
-        <option value="compress">Compress file (PDF stays .pdf; other files use .huf)</option>
-        <option value="decompress">Restore .huf archive</option>
-    `;
-
-    const container = document.createElement("div");
-
-    container.style.marginBottom = "16px";
-
-    const label = document.createElement("label");
-
-    label.textContent = "Operation";
-    label.htmlFor = "operationMode";
-
-    container.append(label, modeSelector);
-
-    if (dropArea?.parentElement) {
-        dropArea.parentElement.insertBefore(container, dropArea);
-    }
-}
-
-function setMode(mode) {
-    operationMode =
-        mode === "decompress" ? "decompress" :
-        mode === "pdf" ||
-            (selectedFile &&
-             selectedFile.name.toLowerCase().endsWith(".pdf"))
-            ? "pdf"
-            : "compress";
-
-    const validFile = selectedFile
-        ? (
-            operationMode === "pdf"
-                ? selectedFile.name.toLowerCase().endsWith(".pdf")
-                : operationMode === "decompress"
-                    ? selectedFile.name.toLowerCase().endsWith(".huf")
-                    : !selectedFile.name.toLowerCase().endsWith(".huf")
-        )
-        : false;
-
-    if (selectedFile && !validFile) {
-        selectedFile = null;
-
-        fileInput.value = "";
-
-        fileDetails.hidden = true;
-    }
-
-    fileInput.accept =
-        operationMode === "pdf" ? ".pdf" :
-        operationMode === "decompress" ? ".huf" :
-        "*/*";
-
-    compressBtn.textContent =
-        operationMode === "pdf" ? "Optimize PDF" :
-        operationMode === "decompress" ? "Decompress File" :
-        "Compress File";
-
-    compressBtn.disabled = !selectedFile || isCompressing;
-
-    message.textContent =
-        operationMode === "pdf"
-            ? "Select a PDF to reduce its size; embedded image quality may change."
-            : operationMode === "decompress"
-                ? "Select a .huf file to restore."
-                : "Select a file to create a lossless .huf archive.";
-}
-
-modeSelector.addEventListener("change", () => {
-    setMode(modeSelector.value);
-});
-
-// -----------------------------------------------------
-// FILE INPUT EVENTS
-// -----------------------------------------------------
-
-fileInput.addEventListener("change", () => {
-    selectFile(fileInput.files[0]);
-});
-
-// Remove selected file.
-removeFileBtn?.addEventListener("click", () => {
+removeFileBtn.addEventListener("click", () => {
     if (isCompressing) return;
-
     selectedFile = null;
-
     fileInput.value = "";
-
     fileDetails.hidden = true;
-
-    setMode(modeSelector.value);
-
-    compressBtn.disabled = true;
-
-    message.textContent = "Select a file to get started.";
+    updateMode();
 });
-
-// -----------------------------------------------------
-// DRAG AND DROP
-// -----------------------------------------------------
 
 dropArea.addEventListener("dragover", event => {
     event.preventDefault();
-
     dropArea.classList.add("dragging");
 });
-
 dropArea.addEventListener("dragleave", () => {
     dropArea.classList.remove("dragging");
 });
-
 dropArea.addEventListener("drop", event => {
     event.preventDefault();
-
     dropArea.classList.remove("dragging");
-
-    if (isCompressing) return;
-
-    const file = event.dataTransfer.files[0];
-
-    if (file) {
-        selectFile(file);
+    if (!isCompressing && event.dataTransfer.files[0]) {
+        selectFile(event.dataTransfer.files[0]);
     }
 });
 
-// -----------------------------------------------------
-// IMAGE SELECTION AND COMPRESSION
-// -----------------------------------------------------
-
 function selectImage(file) {
     if (!file || isCompressingImage) return;
-
-    if (file.size === 0) {
-        selectedImage = null;
-        imageDetails.hidden = true;
-        imageCompressBtn.disabled = true;
-        imageMessage.textContent = "The selected image is empty.";
-        return;
-    }
-
     if (!/\.(jpg|jpeg|png|svg)$/i.test(file.name)) {
         selectedImage = null;
         imageDetails.hidden = true;
         imageCompressBtn.disabled = true;
-        imageMessage.textContent =
-            "Choose a JPG, JPEG, PNG, or SVG image.";
+        imageMessage.textContent = "Choose a JPG, JPEG, PNG, or SVG image.";
         return;
     }
 
@@ -393,17 +157,10 @@ function selectImage(file) {
     imageDetails.hidden = false;
     imageCompressBtn.disabled = false;
     imageMessage.textContent =
-        /\.svg$/i.test(file.name)
-            ? "Ready to minify this SVG without changing its text content."
-            : /\.png$/i.test(file.name)
-                ? "Ready to recompress this PNG losslessly."
-                : "Ready to recompress this JPEG; image quality may change.";
+        "Ready to make a byte-exact .c2g archive of this image.";
 }
 
-imageInput.addEventListener("change", () => {
-    selectImage(imageInput.files[0]);
-});
-
+imageInput.addEventListener("change", () => selectImage(imageInput.files[0]));
 removeImageBtn.addEventListener("click", () => {
     if (isCompressingImage) return;
     selectedImage = null;
@@ -412,100 +169,293 @@ removeImageBtn.addEventListener("click", () => {
     imageCompressBtn.disabled = true;
     imageMessage.textContent = "Choose a JPG, JPEG, PNG, or SVG image.";
 });
-
 imageDropArea.addEventListener("dragover", event => {
     event.preventDefault();
     imageDropArea.classList.add("dragging");
 });
-
 imageDropArea.addEventListener("dragleave", () => {
     imageDropArea.classList.remove("dragging");
 });
-
 imageDropArea.addEventListener("drop", event => {
     event.preventDefault();
     imageDropArea.classList.remove("dragging");
-
     if (!isCompressingImage && event.dataTransfer.files[0]) {
         selectImage(event.dataTransfer.files[0]);
     }
 });
 
+async function checkBackend() {
+    const response = await fetch(`${API_BASE}/health`);
+    if (!response.ok) {
+        throw new Error("The C++ backend is not responding.");
+    }
+    const health = await response.json();
+    if (!health || health.codec !== "C2G1") {
+        throw new Error(
+            "The backend is an older or incompatible build. Stop it, rebuild " +
+            "backend/server.cpp, and restart backend/server.exe."
+        );
+    }
+}
+
+async function getServerError(response) {
+    const body = await response.text();
+    try {
+        const parsed = JSON.parse(body);
+        return parsed.message || body || `Server error ${response.status}`;
+    } catch (_) {
+        return body || `Server error ${response.status}`;
+    }
+}
+
+function addHistory(entry, downloadUrl) {
+    if (historyList.classList.contains("empty-state")) {
+        historyList.classList.remove("empty-state");
+        historyList.replaceChildren();
+    }
+
+    const item = document.createElement("div");
+    item.className = "history-entry";
+    const details = document.createElement("div");
+    const name = document.createElement("strong");
+    name.textContent = entry.fileName;
+    const metadata = document.createElement("small");
+    metadata.textContent =
+        `${entry.operation} · ${formatBytes(entry.inputSize)} → ` +
+        `${formatBytes(entry.outputSize)} · ${entry.timeMs.toFixed(0)} ms`;
+    details.append(name, metadata);
+
+    const actions = document.createElement("div");
+    const tag = document.createElement("span");
+    tag.className = "tag";
+    tag.textContent = entry.savedPercent > 0
+        ? `${entry.savedPercent.toFixed(1)}% saved`
+        : entry.operation === "RESTORE EXACT"
+            ? "Restored exact"
+            : entry.operation === "RESTORE OPTIMIZED"
+                ? "No safe reduction"
+                : "Archive may be larger";
+    const link = document.createElement("a");
+    link.className = "secondary-button";
+    link.style.marginLeft = "8px";
+    link.href = downloadUrl;
+    link.download = entry.downloadName;
+    link.textContent = "Download";
+    actions.append(tag, link);
+    item.append(details, actions);
+    historyList.prepend(item);
+}
+
+function updateStats(originalSize, archiveSize) {
+    totals.count += 1;
+    totals.original += originalSize;
+    totals.saved += Math.max(0, originalSize - archiveSize);
+    filesCountEl.textContent = totals.count;
+    originalSizeEl.textContent = formatBytes(totals.original);
+    spaceSavedEl.textContent = formatBytes(totals.saved);
+    const percentage = totals.original
+        ? (totals.saved / totals.original) * 100
+        : 0;
+    savedPercentEl.textContent = `${percentage.toFixed(1)}% size reduction`;
+}
+
+function archiveSizeMessage(inputSize, archiveSize, timeMs) {
+    if (archiveSize >= inputSize) {
+        return `Archive created, but it is ${formatBytes(archiveSize - inputSize)} ` +
+            `larger than the source (${timeMs.toFixed(0)} ms).`;
+    }
+    const saved = ((inputSize - archiveSize) / inputSize) * 100;
+    return `Custom archive created. Saved ${saved.toFixed(2)}% ` +
+        `(${formatBytes(inputSize - archiveSize)}) in ${timeMs.toFixed(0)} ms.`;
+}
+
+async function compressFile(file, targetMessage, operation) {
+    const form = new FormData();
+    form.append("file", file, file.name);
+    const started = performance.now();
+    await checkBackend();
+    const response = await fetch(`${API_BASE}/compress`, {
+        method: "POST",
+        body: form
+    });
+    if (!response.ok) throw new Error(await getServerError(response));
+
+    const blob = await response.blob();
+    const magic = new Uint8Array(await blob.slice(0, 4).arrayBuffer());
+    if (magic.length !== 4 ||
+        magic[0] !== 0x43 || magic[1] !== 0x32 ||
+        magic[2] !== 0x47 || magic[3] !== 0x31) {
+        throw new Error("The server returned an invalid .c2g archive.");
+    }
+
+    const originalSizeHeader = response.headers.get("X-Original-Size");
+    const inputSize = Number(originalSizeHeader);
+    const archiveSize = blob.size;
+    if (originalSizeHeader === null ||
+        !Number.isSafeInteger(inputSize) ||
+        inputSize < 0) {
+        throw new Error("The server returned an invalid original file size.");
+    }
+    const savedPercent = inputSize
+        ? ((inputSize - archiveSize) / inputSize) * 100
+        : 0;
+    const timeMs = performance.now() - started;
+    const downloadName = getArchiveName(file);
+    const url = downloadBlob(blob, downloadName);
+    addHistory({
+        operation,
+        fileName: file.name,
+        inputSize,
+        outputSize: archiveSize,
+        savedPercent,
+        timeMs,
+        downloadName
+    }, url);
+    updateStats(inputSize, archiveSize);
+    targetMessage.textContent =
+        `${archiveSizeMessage(inputSize, archiveSize, timeMs)} ` +
+        `Download: ${downloadName}.`;
+}
+
+function getRestoredFilename(response) {
+    const encoded = response.headers.get("X-Restored-Filename");
+    if (!encoded) {
+        throw new Error("The archive did not include its original filename.");
+    }
+    try {
+        return decodeURIComponent(encoded);
+    } catch (_) {
+        throw new Error("The archive contains an invalid original filename.");
+    }
+}
+
+async function restoreFile(file) {
+    const form = new FormData();
+    form.append("file", file, file.name);
+    const optimizedCopy = getMode() === "decompress-optimized";
+    if (optimizedCopy) form.append("optimizedCopy", "true");
+    const started = performance.now();
+    await checkBackend();
+    const response = await fetch(`${API_BASE}/decompress`, {
+        method: "POST",
+        body: form
+    });
+    if (!response.ok) throw new Error(await getServerError(response));
+
+    const blob = await response.blob();
+    const downloadName = getRestoredFilename(response);
+    const timeMs = performance.now() - started;
+    let savedPercent = 0;
+    let restoredSourceSize = file.size;
+    let optimizedMessage = "";
+    if (optimizedCopy) {
+        const originalSizeHeader = response.headers.get("X-Original-Size");
+        const originalSize = Number(originalSizeHeader);
+        const optimizedSizeHeader =
+            response.headers.get("X-Optimized-Size");
+        const optimizedSize = Number(optimizedSizeHeader);
+        const reducedHeader =
+            response.headers.get("X-Optimization-Reduced");
+        const messageHeader =
+            response.headers.get("X-Optimization-Message");
+        if (originalSizeHeader === null ||
+            !Number.isSafeInteger(originalSize) ||
+            originalSize < 0 ||
+            optimizedSizeHeader === null ||
+            !Number.isSafeInteger(optimizedSize) ||
+            reducedHeader === null ||
+            messageHeader === null) {
+            throw new Error("The server returned incomplete optimization details.");
+        }
+        if (reducedHeader !== "true" ||
+            optimizedSize !== blob.size ||
+            optimizedSize >= originalSize) {
+            throw new Error(
+                "The server did not produce an optimized file smaller than the exact restore."
+            );
+        }
+        restoredSourceSize = originalSize;
+        savedPercent = originalSize
+            ? ((originalSize - blob.size) / originalSize) * 100
+            : 0;
+        try {
+            optimizedMessage = decodeURIComponent(messageHeader);
+        } catch (_) {
+            throw new Error("The server returned an invalid optimization message.");
+        }
+        updateStats(originalSize, blob.size);
+    }
+    const url = downloadBlob(blob, downloadName);
+    if (optimizedCopy) {
+        message.textContent =
+            `${optimizedMessage} Reduced size by ${savedPercent.toFixed(2)}% ` +
+            `(${formatBytes(originalSize - blob.size)}) ` +
+            `in ${timeMs.toFixed(0)} ms.`;
+    } else {
+        message.textContent =
+            `Restored ${downloadName} (${formatBytes(blob.size)}) ` +
+            `in ${timeMs.toFixed(0)} ms.`;
+    }
+    addHistory({
+        operation: optimizedCopy ? "RESTORE OPTIMIZED" : "RESTORE EXACT",
+        fileName: file.name,
+        inputSize: restoredSourceSize,
+        outputSize: blob.size,
+        savedPercent,
+        timeMs,
+        downloadName
+    }, url);
+}
+
+compressBtn.addEventListener("click", async () => {
+    if (!selectedFile || isCompressing) return;
+    const file = selectedFile;
+    const mode = getMode();
+    if ((mode !== "compress" && !isC2gFile(file.name)) ||
+        (mode === "compress" && isC2gFile(file.name))) {
+        message.textContent = mode !== "compress"
+            ? "Select a .c2g archive to restore."
+            : "Select a source file, not an existing .c2g archive.";
+        return;
+    }
+
+    isCompressing = true;
+    compressBtn.disabled = true;
+    fileInput.disabled = true;
+    removeFileBtn.disabled = true;
+    message.textContent = mode === "decompress-exact"
+        ? "Restoring exact original bytes..."
+        : mode === "decompress-optimized"
+            ? "Creating an optimized native-format copy..."
+            : "Compressing with the custom LZ + DP + rANS codec...";
+    try {
+        if (mode !== "compress") {
+            await restoreFile(file);
+        } else {
+            await compressFile(file, message, "CUSTOM DAA");
+        }
+    } catch (error) {
+        message.textContent = `Error: ${error.message}`;
+        console.error(error);
+    } finally {
+        isCompressing = false;
+        fileInput.disabled = false;
+        removeFileBtn.disabled = false;
+        compressBtn.disabled = !selectedFile;
+    }
+});
+
 imageCompressBtn.addEventListener("click", async () => {
     if (!selectedImage || isCompressingImage) return;
-
     const file = selectedImage;
     isCompressingImage = true;
     imageCompressBtn.disabled = true;
     imageInput.disabled = true;
     removeImageBtn.disabled = true;
     imageMessage.textContent =
-        /\.svg$/i.test(file.name)
-            ? "Minifying SVG..."
-            : /\.png$/i.test(file.name)
-                ? "Recompressing PNG losslessly..."
-                : "Recompressing JPEG image...";
-
-    const form = new FormData();
-    form.append("file", file, file.name);
-    const started = performance.now();
-
+        "Creating a custom lossless archive of the image bytes...";
     try {
-        await checkBackend();
-        const response = await fetch(`${API_BASE}/compress-image`, {
-            method: "POST",
-            body: form
-        });
-
-        if (!response.ok) {
-            throw new Error(await getServerError(response));
-        }
-
-        const blob = await response.blob();
-        if (blob.size === 0) {
-            throw new Error("The server returned an empty image.");
-        }
-
-        if (/\.jpe?g$/i.test(file.name)) {
-            const signature = new Uint8Array(
-                await blob.slice(0, 2).arrayBuffer()
-            );
-            if (signature[0] !== 0xff || signature[1] !== 0xd8) {
-                throw new Error("The server returned an invalid JPEG.");
-            }
-        }
-
-        const originalSize = Number(
-            response.headers.get("X-Original-Size") ?? file.size
-        );
-        const outputSize = blob.size;
-        const savedPercent = originalSize
-            ? ((originalSize - outputSize) / originalSize) * 100
-            : 0;
-        const timeMs = performance.now() - started;
-        const downloadName = getDownloadName(file, "image");
-        const url = downloadBlob(blob, downloadName);
-
-        addHistory({
-            operation: "IMAGE",
-            fileName: file.name,
-            inputSize: originalSize,
-            outputSize,
-            savedPercent,
-            timeMs,
-            downloadName
-        }, url);
-        updateStats(originalSize, outputSize);
-
-        if (response.headers.get("X-Compression-Reduced") === "true") {
-            imageMessage.textContent =
-                `Image size reduced by ${savedPercent.toFixed(2)}% ` +
-                `(${formatBytes(originalSize - outputSize)} saved) in ` +
-                `${timeMs.toFixed(0)} ms. Download: ${downloadName}.`;
-        } else {
-            imageMessage.textContent =
-                `No size reduction was possible; the original image was returned as ${downloadName}.`;
-        }
+        await compressFile(file, imageMessage, "IMAGE ARCHIVE");
     } catch (error) {
         imageMessage.textContent = `Error: ${error.message}`;
         console.error(error);
@@ -517,440 +467,5 @@ imageCompressBtn.addEventListener("click", async () => {
     }
 });
 
-// -----------------------------------------------------
-// HISTORY
-// -----------------------------------------------------
-
-function addHistory(entry, downloadUrl) {
-    if (!historyList) return;
-
-    if (historyList.classList.contains("empty-state")) {
-        historyList.classList.remove("empty-state");
-        historyList.replaceChildren();
-    }
-
-    const item = document.createElement("div");
-
-    item.className = "history-entry";
-
-    const details = document.createElement("div");
-
-    const name = document.createElement("strong");
-
-    name.textContent = entry.fileName;
-
-    const metadata = document.createElement("small");
-
-    metadata.textContent =
-        `${entry.operation} · ` +
-        `${formatBytes(entry.inputSize)} → ` +
-        `${formatBytes(entry.outputSize)} · ` +
-        `${entry.timeMs.toFixed(0)} ms`;
-
-    details.append(name, metadata);
-
-    const actions = document.createElement("div");
-
-    const tag = document.createElement("span");
-
-    tag.className = "tag";
-
-    if (entry.operation === "HUFFMAN" ||
-        entry.operation === "PDF OPTIMIZATION" ||
-        entry.operation === "IMAGE") {
-
-        tag.textContent =
-            entry.savedPercent > 0
-                ? `${entry.savedPercent.toFixed(1)}% saved`
-                : "No size reduction";
-
-    } else {
-        tag.textContent = "Restored";
-    }
-
-    const download = document.createElement("a");
-
-    download.className = "secondary-button";
-
-    download.style.marginLeft = "8px";
-
-    download.href = downloadUrl;
-
-    download.download = entry.downloadName;
-
-    download.textContent = "Download";
-
-    actions.append(tag, download);
-
-    item.append(details, actions);
-
-    historyList.prepend(item);
-}
-
-// -----------------------------------------------------
-// DASHBOARD STATISTICS
-// -----------------------------------------------------
-
-function updateStats(originalSize, outputSize) {
-    totals.count++;
-
-    totals.orig += originalSize;
-
-    totals.saved += Math.max(0, originalSize - outputSize);
-
-    if (filesCountEl) {
-        filesCountEl.textContent = totals.count;
-    }
-
-    if (originalSizeEl) {
-        originalSizeEl.textContent = formatBytes(totals.orig);
-    }
-
-    if (spaceSavedEl) {
-        spaceSavedEl.textContent = formatBytes(totals.saved);
-    }
-
-    const reduction = totals.orig
-        ? (totals.saved / totals.orig) * 100
-        : 0;
-
-    if (savedPercentEl) {
-        savedPercentEl.textContent =
-            `${reduction.toFixed(1)}% size reduction`;
-    }
-}
-
-// -----------------------------------------------------
-// BACKEND CONNECTION
-// -----------------------------------------------------
-
-async function checkBackend() {
-    const health = await fetch(`${API_BASE}/health`);
-
-    if (!health.ok) {
-        throw new Error("The C++ backend is not responding.");
-    }
-}
-
-// -----------------------------------------------------
-// SERVER ERROR HANDLING
-// -----------------------------------------------------
-
-async function getServerError(response) {
-    let detail = await response.text();
-
-    try {
-        const parsed = JSON.parse(detail);
-
-        detail = parsed.message || detail;
-    }
-    catch (_) {
-        // Keep original server error.
-    }
-
-    return detail || `Server error ${response.status}`;
-}
-
-// -----------------------------------------------------
-// HUFFMAN COMPRESSION
-// -----------------------------------------------------
-
-async function handleHuffman(response, blob, file, started) {
-    if (blob.size < 12) {
-        throw new Error("Invalid Huffman compression output.");
-    }
-
-    const signature = new Uint8Array(
-        await blob.slice(0, 4).arrayBuffer()
-    );
-
-    const signatureText =
-        String.fromCharCode(...signature);
-
-    if (
-        signatureText !== "HUF2" &&
-        signatureText !== "HUR0"
-    ) {
-        throw new Error("Invalid Huffman file signature.");
-    }
-
-    const originalSize = Number(
-        response.headers.get("X-Original-Size") ?? file.size
-    );
-
-    const compressedSize = blob.size;
-
-    const timeMs = performance.now() - started;
-
-    const savedPercent = originalSize
-        ? ((originalSize - compressedSize) / originalSize) * 100
-        : 0;
-
-    const downloadName = getDownloadName(file, "compress");
-
-    const url = downloadBlob(blob, downloadName);
-
-    const entry = {
-        operation: "HUFFMAN",
-        fileName: file.name,
-        inputSize: originalSize,
-        outputSize: compressedSize,
-        savedPercent,
-        timeMs,
-        downloadName
-    };
-
-    addHistory(entry, url);
-
-    updateStats(originalSize, compressedSize);
-
-    if (compressedSize >= originalSize) {
-        message.textContent =
-            `Compression completed, but output is larger ` +
-            `(${formatBytes(compressedSize)} vs ` +
-            `${formatBytes(originalSize)}).`;
-    }
-    else {
-        message.textContent =
-            `Huffman compression completed! Saved ` +
-            `${savedPercent.toFixed(2)}% in ` +
-            `${timeMs.toFixed(0)} ms.`;
-    }
-}
-
-// -----------------------------------------------------
-// PDF OPTIMIZATION
-// -----------------------------------------------------
-
-async function handlePDF(response, blob, file, started) {
-
-    // Check PDF signature.
-    const header = new Uint8Array(
-        await blob.slice(0, 5).arrayBuffer()
-    );
-
-    const signature = String.fromCharCode(...header);
-
-    if (signature !== "%PDF-" || blob.size === 0) {
-        throw new Error("The server returned an invalid PDF.");
-    }
-
-    const originalSize = Number(
-        response.headers.get("X-Original-Size") ?? file.size
-    );
-
-    const optimizedSize = blob.size;
-
-    const timeMs = performance.now() - started;
-
-    const savedPercent = originalSize
-        ? ((originalSize - optimizedSize) / originalSize) * 100
-        : 0;
-
-    const reduced =
-        response.headers.get("X-Compression-Reduced") === "true";
-
-    const downloadName = getDownloadName(file, "pdf");
-
-    const url = downloadBlob(blob, downloadName);
-
-    const entry = {
-        operation: "PDF OPTIMIZATION",
-        fileName: file.name,
-        inputSize: originalSize,
-        outputSize: optimizedSize,
-        savedPercent,
-        timeMs,
-        downloadName
-    };
-
-    addHistory(entry, url);
-
-    updateStats(originalSize, optimizedSize);
-
-    if (reduced) {
-        message.textContent =
-            `PDF optimization completed! Saved ` +
-            `${savedPercent.toFixed(2)}% ` +
-            `(${formatBytes(originalSize - optimizedSize)}) ` +
-            `in ${timeMs.toFixed(0)} ms.`;
-    }
-    else {
-        message.textContent =
-            "Your PDF was already optimized. " +
-            "The original PDF was returned unchanged.";
-    }
-}
-
-// -----------------------------------------------------
-// HUFFMAN DECOMPRESSION
-// -----------------------------------------------------
-
-async function handleDecompression(blob, file, started) {
-
-    if (blob.size === 0) {
-        throw new Error("The restored file is empty.");
-    }
-
-    const timeMs = performance.now() - started;
-
-    const downloadName = getDownloadName(file, "decompress");
-
-    const url = downloadBlob(blob, downloadName);
-
-    const entry = {
-        operation: "DECOMPRESS",
-        fileName: file.name,
-        inputSize: file.size,
-        outputSize: blob.size,
-        savedPercent: 0,
-        timeMs,
-        downloadName
-    };
-
-    addHistory(entry, url);
-
-    message.textContent =
-        `Decompression completed! Restored file: ` +
-        `${entry.downloadName} ` +
-        `(${formatBytes(blob.size)}) in ` +
-        `${timeMs.toFixed(0)} ms.`;
-}
-
-// -----------------------------------------------------
-// MAIN BUTTON EVENT
-// -----------------------------------------------------
-
-compressBtn.addEventListener("click", async () => {
-
-    if (!selectedFile || isCompressing) return;
-
-    const mode = getMode();
-
-    const file = selectedFile;
-
-    const fileName = file.name.toLowerCase();
-
-    // Final validation.
-    if (mode === "pdf" && !fileName.endsWith(".pdf")) {
-        message.textContent = "Please select a PDF file.";
-        return;
-    }
-
-    if (mode === "decompress" && !fileName.endsWith(".huf")) {
-        message.textContent = "Please select a valid .huf file.";
-        return;
-    }
-
-    if (mode === "compress" && fileName.endsWith(".huf")) {
-        message.textContent =
-            "Please select a normal file for compression.";
-        return;
-    }
-
-    isCompressing = true;
-
-    compressBtn.disabled = true;
-
-    fileInput.disabled = true;
-
-    if (removeFileBtn) {
-        removeFileBtn.disabled = true;
-    }
-
-    message.textContent =
-        mode === "pdf"
-            ? "Optimizing PDF; embedded image quality may change..."
-            : mode === "decompress"
-                ? "Restoring your original file..."
-                : "Uploading file and compressing with Huffman...";
-
-    const form = new FormData();
-
-    form.append("file", file, file.name);
-
-    const started = performance.now();
-
-    try {
-
-        // Check C++ server.
-        await checkBackend();
-
-        // Select correct endpoint.
-        const endpoint =
-            mode === "pdf" ? "/optimize-pdf" :
-            mode === "decompress" ? "/decompress" :
-            "/compress";
-
-        // Send request.
-        const response = await fetch(
-            `${API_BASE}${endpoint}`,
-            {
-                method: "POST",
-                body: form
-            }
-        );
-
-        // Handle server errors.
-        if (!response.ok) {
-            throw new Error(await getServerError(response));
-        }
-
-        const blob = await response.blob();
-
-        if (blob.size === 0) {
-            throw new Error("The server returned an empty file.");
-        }
-
-        // Handle the selected operation.
-        if (mode === "pdf") {
-
-            await handlePDF(response, blob, file, started);
-
-        }
-        else if (mode === "compress") {
-
-            await handleHuffman(response, blob, file, started);
-
-        }
-        else {
-
-            if (blob.type === "application/json") {
-                throw new Error(
-                    "The server returned an error instead of a restored file."
-                );
-            }
-
-            await handleDecompression(blob, file, started);
-        }
-
-    }
-    catch (error) {
-
-        showError(error);
-
-    }
-    finally {
-
-        isCompressing = false;
-
-        fileInput.disabled = false;
-
-        if (removeFileBtn) {
-            removeFileBtn.disabled = false;
-        }
-
-        compressBtn.disabled = !selectedFile;
-
-    }
-});
-
-// -----------------------------------------------------
-// INITIALIZE APPLICATION
-// -----------------------------------------------------
-
-setMode(getMode());
-
-console.log("Compress2Go initialized.");
-console.log("Backend:", API_BASE);
-console.log("Available modes: file compression, PDF optimization, image compression");
+updateMode();
+console.log("Compress2Go custom DAA codec initialized.");

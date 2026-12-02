@@ -137,78 +137,111 @@ inline bool compressJpeg(
     }
 
     const std::string prefix = input.filename().string();
-    const fs::path ppmPath = tempDirectory / (prefix + "_decoded.ppm");
-    const fs::path candidatePath = tempDirectory / (prefix + "_optimized.jpg");
-
+    const std::array<unsigned int, 4> scales = {1, 2, 4, 8};
+    const std::array<unsigned int, 4> qualities = {75, 50, 30, 15};
+    std::vector<fs::path> candidates;
+    fs::path bestCandidate;
+    uint64_t bestSize = originalSize;
+    bool validCandidateSeen = false;
     std::error_code ec;
-    fs::remove(ppmPath, ec);
-    fs::remove(candidatePath, ec);
 
-    const std::string decodeCommand =
-        "djpeg -outfile " + PdfOptimizer::quoteArgument(ppmPath.string()) +
-        " " + PdfOptimizer::quoteArgument(input.string()) + " > NUL 2>&1";
-
-    if (std::system(decodeCommand.c_str()) != 0) {
+    for (unsigned int scale : scales) {
+        const std::string scaleLabel = std::to_string(scale);
+        const fs::path ppmPath =
+            tempDirectory / (prefix + "_scale_" + scaleLabel + ".ppm");
         fs::remove(ppmPath, ec);
-        result.error = "Could not decode the uploaded JPEG.";
-        return false;
-    }
 
-    const std::string encodeCommand =
-        "cjpeg -quality 75 -optimize -progressive -outfile " +
-        PdfOptimizer::quoteArgument(candidatePath.string()) + " " +
-        PdfOptimizer::quoteArgument(ppmPath.string()) + " > NUL 2>&1";
-
-    const int encodeResult = std::system(encodeCommand.c_str());
-    fs::remove(ppmPath, ec);
-
-    if (encodeResult != 0 || !fs::exists(candidatePath)) {
-        fs::remove(candidatePath, ec);
-        result.error = "Could not encode the optimized JPEG.";
-        return false;
-    }
-
-    if (!addPreservedJpegMarkers(input, candidatePath)) {
-        fs::remove(candidatePath, ec);
-        result.error = "Could not preserve JPEG metadata.";
-        return false;
-    }
-
-    const std::string validateCommand =
-        "djpeg -outfile NUL " +
-        PdfOptimizer::quoteArgument(candidatePath.string()) +
-        " > NUL 2>&1";
-    if (std::system(validateCommand.c_str()) != 0) {
-        fs::remove(candidatePath, ec);
-        result.error = "The optimized JPEG did not pass decoder validation.";
-        return false;
-    }
-
-    uint64_t candidateSize = 0;
-    if (!getFileSize(candidatePath, candidateSize) || candidateSize == 0) {
-        fs::remove(candidatePath, ec);
-        result.error = "The optimized JPEG output is empty.";
-        return false;
-    }
-
-    if (candidateSize < originalSize) {
-        if (!copyFile(candidatePath, output)) {
-            fs::remove(candidatePath, ec);
-            result.error = "Could not save the optimized JPEG.";
-            return false;
+        const std::string scaleOption = scale == 1
+            ? ""
+            : " -scale 1/" + scaleLabel;
+        const std::string decodeCommand =
+            "djpeg" + scaleOption + " -outfile " +
+            PdfOptimizer::quoteArgument(ppmPath.string()) + " " +
+            PdfOptimizer::quoteArgument(input.string()) + " > NUL 2>&1";
+        if (std::system(decodeCommand.c_str()) != 0) {
+            fs::remove(ppmPath, ec);
+            if (scale == 1) {
+                result.error = "Could not decode the uploaded JPEG.";
+                return false;
+            }
+            continue;
         }
-        result.outputSize = candidateSize;
-        result.reduced = true;
-    } else {
-        if (!copyFile(input, output)) {
+
+        for (unsigned int quality : qualities) {
+            const fs::path candidatePath = tempDirectory /
+                (prefix + "_scale_" + scaleLabel + "_q_" +
+                 std::to_string(quality) + ".jpg");
+            candidates.push_back(candidatePath);
             fs::remove(candidatePath, ec);
+
+            const std::string encodeCommand =
+                "cjpeg -quality " + std::to_string(quality) +
+                " -optimize -progressive -outfile " +
+                PdfOptimizer::quoteArgument(candidatePath.string()) + " " +
+                PdfOptimizer::quoteArgument(ppmPath.string()) +
+                " > NUL 2>&1";
+            if (std::system(encodeCommand.c_str()) != 0 ||
+                !fs::exists(candidatePath)) {
+                fs::remove(candidatePath, ec);
+                continue;
+            }
+
+            if (!addPreservedJpegMarkers(input, candidatePath)) {
+                result.error = "Could not preserve JPEG metadata.";
+                fs::remove(ppmPath, ec);
+                for (const fs::path& path : candidates) fs::remove(path, ec);
+                return false;
+            }
+
+            const std::string validateCommand =
+                "djpeg -outfile NUL " +
+                PdfOptimizer::quoteArgument(candidatePath.string()) +
+                " > NUL 2>&1";
+            if (std::system(validateCommand.c_str()) != 0) {
+                fs::remove(candidatePath, ec);
+                continue;
+            }
+
+            uint64_t candidateSize = 0;
+            if (!getFileSize(candidatePath, candidateSize) ||
+                candidateSize == 0) {
+                fs::remove(candidatePath, ec);
+                continue;
+            }
+            validCandidateSeen = true;
+
+            if (candidateSize < bestSize) {
+                bestSize = candidateSize;
+                bestCandidate = candidatePath;
+            }
+        }
+        fs::remove(ppmPath, ec);
+    }
+
+    if (!validCandidateSeen) {
+        result.error = "Could not create a valid optimized JPEG candidate.";
+        for (const fs::path& path : candidates) fs::remove(path, ec);
+        return false;
+    }
+
+    if (bestCandidate.empty()) {
+        if (!copyFile(input, output)) {
             result.error = "Could not copy the original JPEG.";
+            for (const fs::path& path : candidates) fs::remove(path, ec);
             return false;
         }
         result.outputSize = originalSize;
+    } else {
+        if (!copyFile(bestCandidate, output)) {
+            result.error = "Could not save the optimized JPEG.";
+            for (const fs::path& path : candidates) fs::remove(path, ec);
+            return false;
+        }
+        result.outputSize = bestSize;
+        result.reduced = true;
     }
 
-    fs::remove(candidatePath, ec);
+    for (const fs::path& path : candidates) fs::remove(path, ec);
     return true;
 }
 
@@ -234,6 +267,14 @@ inline void appendPngUInt32(std::string& output, uint32_t value) {
     output.push_back(static_cast<char>((value >> 16) & 0xff));
     output.push_back(static_cast<char>((value >> 8) & 0xff));
     output.push_back(static_cast<char>(value & 0xff));
+}
+
+inline void setPngUInt32(std::string& output, size_t position,
+                         uint32_t value) {
+    output[position] = static_cast<char>((value >> 24) & 0xff);
+    output[position + 1] = static_cast<char>((value >> 16) & 0xff);
+    output[position + 2] = static_cast<char>((value >> 8) & 0xff);
+    output[position + 3] = static_cast<char>(value & 0xff);
 }
 
 inline void appendPngChunk(
@@ -354,6 +395,82 @@ inline unsigned char paethPredictor(
     return aboveDistance <= upperLeftDistance ? above : upperLeft;
 }
 
+inline unsigned char pngPredictor(
+    unsigned char filter,
+    unsigned char left,
+    unsigned char above,
+    unsigned char upperLeft
+) {
+    unsigned char predictor = 0;
+    if (filter == 1) {
+        predictor = left;
+    } else if (filter == 2) {
+        predictor = above;
+    } else if (filter == 3) {
+        predictor = static_cast<unsigned char>(
+            (static_cast<unsigned int>(left) + above) / 2
+        );
+    } else if (filter == 4) {
+        predictor = paethPredictor(left, above, upperLeft);
+    }
+    return predictor;
+}
+
+inline unsigned char pngFilteredByte(
+    unsigned char value,
+    unsigned char filter,
+    unsigned char left,
+    unsigned char above,
+    unsigned char upperLeft
+) {
+    return static_cast<unsigned char>(
+        value - pngPredictor(filter, left, above, upperLeft)
+    );
+}
+
+inline uint64_t scorePngFilterRow(
+    const std::vector<unsigned char>& current,
+    const std::vector<unsigned char>& previous,
+    size_t bytesPerPixel,
+    unsigned char filter
+) {
+    uint64_t cost = 0;
+    for (size_t x = 0; x < current.size(); ++x) {
+        const unsigned char left =
+            x >= bytesPerPixel ? current[x - bytesPerPixel] : 0;
+        const unsigned char above = previous[x];
+        const unsigned char upperLeft =
+            x >= bytesPerPixel ? previous[x - bytesPerPixel] : 0;
+        const unsigned char residual =
+            pngFilteredByte(current[x], filter, left, above, upperLeft);
+        const int signedValue = residual < 128
+            ? residual
+            : static_cast<int>(residual) - 256;
+        cost += static_cast<uint64_t>(std::abs(signedValue));
+    }
+    return cost;
+}
+
+inline void appendPngFilteredRow(
+    const std::vector<unsigned char>& current,
+    const std::vector<unsigned char>& previous,
+    size_t bytesPerPixel,
+    unsigned char filter,
+    std::string& output
+) {
+    output.push_back(static_cast<char>(filter));
+    for (size_t x = 0; x < current.size(); ++x) {
+        const unsigned char left =
+            x >= bytesPerPixel ? current[x - bytesPerPixel] : 0;
+        const unsigned char above = previous[x];
+        const unsigned char upperLeft =
+            x >= bytesPerPixel ? previous[x - bytesPerPixel] : 0;
+        output.push_back(static_cast<char>(
+            pngFilteredByte(current[x], filter, left, above, upperLeft)
+        ));
+    }
+}
+
 inline bool filterPngScanlines(
     const std::string& decoded,
     uint32_t width,
@@ -361,7 +478,8 @@ inline bool filterPngScanlines(
     unsigned char colorType,
     unsigned char bitDepth,
     unsigned char interlace,
-    std::string& filtered
+    std::string& greedyFiltered,
+    std::string& dynamicFiltered
 ) {
     unsigned int channels = 0;
     switch (colorType) {
@@ -390,8 +508,14 @@ inline bool filterPngScanlines(
     );
     const size_t passCount = interlace == 0 ? 1 : adam7Passes.size();
     size_t inputPosition = 0;
-    filtered.clear();
-    filtered.reserve(decoded.size());
+    greedyFiltered.clear();
+    dynamicFiltered.clear();
+    greedyFiltered.reserve(decoded.size());
+    dynamicFiltered.reserve(decoded.size());
+
+    // Favor stable filter runs; compressed byte size remains the final judge.
+    constexpr uint64_t filterSwitchPenalty = 16;
+    constexpr uint64_t maxDynamicRows = 1000000;
 
     for (size_t pass = 0; pass < passCount; ++pass) {
         const uint64_t startX = interlace == 0 ? 0 : adam7Passes[pass][0];
@@ -411,10 +535,18 @@ inline bool filterPngScanlines(
         if (rowBytes64 > 16ULL * 1024 * 1024) return false;
         const size_t rowBytes = static_cast<size_t>(rowBytes64);
 
+        const size_t passStart = inputPosition;
         std::vector<unsigned char> previous(rowBytes, 0);
         std::vector<unsigned char> current(rowBytes);
-        std::vector<unsigned char> best(rowBytes);
-        std::vector<unsigned char> candidate(rowBytes);
+        std::vector<unsigned char> greedyFilters;
+        std::vector<unsigned char> dynamicFilters;
+        greedyFilters.reserve(static_cast<size_t>(passHeight));
+        const bool useDynamicProgramming = passHeight <= maxDynamicRows;
+        std::vector<std::array<unsigned char, 5>> predecessors;
+        if (useDynamicProgramming) {
+            predecessors.reserve(static_cast<size_t>(passHeight));
+        }
+        std::array<uint64_t, 5> previousScores = {};
 
         for (uint64_t row = 0; row < passHeight; ++row) {
             if (inputPosition >= decoded.size() ||
@@ -434,73 +566,351 @@ inline bool filterPngScanlines(
                 const unsigned char above = previous[x];
                 const unsigned char upperLeft =
                     x >= bytesPerPixel ? previous[x - bytesPerPixel] : 0;
-
-                unsigned char predictor = 0;
-                if (filterType == 1) {
-                    predictor = left;
-                } else if (filterType == 2) {
-                    predictor = above;
-                } else if (filterType == 3) {
-                    predictor = static_cast<unsigned char>(
-                        (static_cast<unsigned int>(left) + above) / 2
-                    );
-                } else if (filterType == 4) {
-                    predictor = paethPredictor(left, above, upperLeft);
-                }
-                current[x] = static_cast<unsigned char>(encoded + predictor);
+                current[x] = static_cast<unsigned char>(
+                    encoded + pngPredictor(
+                        filterType, left, above, upperLeft
+                    )
+                );
             }
 
+            std::array<uint64_t, 5> costs = {};
             uint64_t bestCost = std::numeric_limits<uint64_t>::max();
             unsigned char bestFilter = 0;
             for (unsigned char candidateFilter = 0;
                  candidateFilter <= 4;
                  ++candidateFilter) {
-                uint64_t cost = 0;
-                for (size_t x = 0; x < rowBytes; ++x) {
-                    const unsigned char left =
-                        x >= bytesPerPixel ? current[x - bytesPerPixel] : 0;
-                    const unsigned char above = previous[x];
-                    const unsigned char upperLeft =
-                        x >= bytesPerPixel ? previous[x - bytesPerPixel] : 0;
-                    unsigned char predictor = 0;
-
-                    if (candidateFilter == 1) {
-                        predictor = left;
-                    } else if (candidateFilter == 2) {
-                        predictor = above;
-                    } else if (candidateFilter == 3) {
-                        predictor = static_cast<unsigned char>(
-                            (static_cast<unsigned int>(left) + above) / 2
-                        );
-                    } else if (candidateFilter == 4) {
-                        predictor = paethPredictor(left, above, upperLeft);
-                    }
-
-                    candidate[x] =
-                        static_cast<unsigned char>(current[x] - predictor);
-                    const int signedValue = candidate[x] < 128
-                        ? candidate[x]
-                        : static_cast<int>(candidate[x]) - 256;
-                    cost += static_cast<uint64_t>(std::abs(signedValue));
-                }
-
+                costs[candidateFilter] = scorePngFilterRow(
+                    current, previous, bytesPerPixel, candidateFilter
+                );
+                const uint64_t cost = costs[candidateFilter];
                 if (cost < bestCost) {
                     bestCost = cost;
                     bestFilter = candidateFilter;
-                    best = candidate;
                 }
             }
 
-            filtered.push_back(static_cast<char>(bestFilter));
-            filtered.append(
-                reinterpret_cast<const char*>(best.data()),
-                best.size()
-            );
+            greedyFilters.push_back(bestFilter);
+
+            if (useDynamicProgramming) {
+                std::array<uint64_t, 5> currentScores = {};
+                std::array<unsigned char, 5> rowPredecessors = {};
+
+                if (row == 0) {
+                    currentScores = costs;
+                } else {
+                    for (unsigned char filter = 0; filter <= 4; ++filter) {
+                        uint64_t bestPreviousScore =
+                            std::numeric_limits<uint64_t>::max();
+                        unsigned char bestPreviousFilter = 0;
+                        for (unsigned char previousFilter = 0;
+                             previousFilter <= 4;
+                             ++previousFilter) {
+                            const uint64_t transitionCost =
+                                previousFilter == filter
+                                    ? 0
+                                    : filterSwitchPenalty;
+                            const uint64_t total =
+                                previousScores[previousFilter] +
+                                transitionCost;
+                            if (total < bestPreviousScore) {
+                                bestPreviousScore = total;
+                                bestPreviousFilter = previousFilter;
+                            }
+                        }
+                        currentScores[filter] =
+                            bestPreviousScore + costs[filter];
+                        rowPredecessors[filter] = bestPreviousFilter;
+                    }
+                }
+
+                predecessors.push_back(rowPredecessors);
+                previousScores = currentScores;
+            }
             previous.swap(current);
+        }
+
+        if (useDynamicProgramming) {
+            unsigned char bestFilter = 0;
+            for (unsigned char filter = 1; filter <= 4; ++filter) {
+                if (previousScores[filter] < previousScores[bestFilter]) {
+                    bestFilter = filter;
+                }
+            }
+            dynamicFilters.resize(static_cast<size_t>(passHeight));
+            for (size_t row = static_cast<size_t>(passHeight); row > 0; --row) {
+                dynamicFilters[row - 1] = bestFilter;
+                if (row > 1) {
+                    bestFilter = predecessors[row - 1][bestFilter];
+                }
+            }
+        } else {
+            dynamicFilters = greedyFilters;
+        }
+
+        const auto appendSelectedFilters =
+            [&](const std::vector<unsigned char>& filters,
+                std::string& output) {
+                size_t position = passStart;
+                std::vector<unsigned char> previousRow(rowBytes, 0);
+                std::vector<unsigned char> currentRow(rowBytes);
+
+                for (uint64_t row = 0; row < passHeight; ++row) {
+                    if (position >= inputPosition ||
+                        rowBytes > inputPosition - position - 1) {
+                        return false;
+                    }
+                    const unsigned char originalFilter =
+                        static_cast<unsigned char>(decoded[position++]);
+                    if (originalFilter > 4) return false;
+
+                    for (size_t x = 0; x < rowBytes; ++x) {
+                        const unsigned char encoded =
+                            static_cast<unsigned char>(decoded[position++]);
+                        const unsigned char left =
+                            x >= bytesPerPixel
+                                ? currentRow[x - bytesPerPixel]
+                                : 0;
+                        const unsigned char above = previousRow[x];
+                        const unsigned char upperLeft =
+                            x >= bytesPerPixel
+                                ? previousRow[x - bytesPerPixel]
+                                : 0;
+                        currentRow[x] = static_cast<unsigned char>(
+                            encoded + pngPredictor(
+                                originalFilter, left, above, upperLeft
+                            )
+                        );
+                    }
+
+                    appendPngFilteredRow(
+                        currentRow,
+                        previousRow,
+                        bytesPerPixel,
+                        filters[static_cast<size_t>(row)],
+                        output
+                    );
+                    previousRow.swap(currentRow);
+                }
+                return position == inputPosition;
+            };
+
+        if (!appendSelectedFilters(greedyFilters, greedyFiltered) ||
+            !appendSelectedFilters(dynamicFilters, dynamicFiltered)) {
+            return false;
         }
     }
 
-    return inputPosition == decoded.size() && filtered.size() == decoded.size();
+    return inputPosition == decoded.size() &&
+        greedyFiltered.size() == decoded.size() &&
+        dynamicFiltered.size() == decoded.size();
+}
+
+inline bool buildDownsampledPng(
+    const std::string& source,
+    const std::vector<PngChunk>& chunks,
+    size_t idatInsertIndex,
+    const std::string& decoded,
+    uint32_t width,
+    uint32_t height,
+    unsigned char colorType,
+    unsigned char bitDepth,
+    unsigned char interlace,
+    std::string& output
+) {
+    if ((colorType != 0 && colorType != 2 &&
+         colorType != 4 && colorType != 6) ||
+        bitDepth != 8 || interlace != 0) {
+        return false;
+    }
+
+    for (const PngChunk& chunk : chunks) {
+        if (chunk.type == "acTL" || chunk.type == "fcTL" ||
+            chunk.type == "fdAT" || chunk.type == "tRNS" ||
+            chunk.type == "dSIG" || chunk.type == "oFFs") {
+            return false;
+        }
+    }
+
+    const size_t channels =
+        colorType == 0 ? 1 :
+        colorType == 2 ? 3 :
+        colorType == 4 ? 2 : 4;
+    const uint64_t rowBytes64 =
+        static_cast<uint64_t>(width) * channels;
+    const uint64_t pixelBytes64 = rowBytes64 * height;
+    constexpr uint64_t maxDownsampleBytes = 128ULL * 1024 * 1024;
+    if (rowBytes64 > 16ULL * 1024 * 1024 ||
+        pixelBytes64 > maxDownsampleBytes ||
+        pixelBytes64 + height != decoded.size()) {
+        return false;
+    }
+
+    const size_t rowBytes = static_cast<size_t>(rowBytes64);
+    std::string pixels(static_cast<size_t>(pixelBytes64), '\0');
+    std::vector<unsigned char> previous(rowBytes, 0);
+    std::vector<unsigned char> current(rowBytes);
+    size_t inputPosition = 0;
+    for (uint32_t y = 0; y < height; ++y) {
+        const unsigned char filter =
+            static_cast<unsigned char>(decoded[inputPosition++]);
+        if (filter > 4) return false;
+
+        for (size_t x = 0; x < rowBytes; ++x) {
+            const unsigned char encoded =
+                static_cast<unsigned char>(decoded[inputPosition++]);
+            const unsigned char left =
+                x >= channels ? current[x - channels] : 0;
+            const unsigned char above = previous[x];
+            const unsigned char upperLeft =
+                x >= channels ? previous[x - channels] : 0;
+            current[x] = static_cast<unsigned char>(
+                encoded + pngPredictor(filter, left, above, upperLeft)
+            );
+        }
+        std::copy(
+            current.begin(),
+            current.end(),
+            pixels.begin() + static_cast<size_t>(y) * rowBytes
+        );
+        previous.swap(current);
+    }
+
+    uint32_t currentWidth = width;
+    uint32_t currentHeight = height;
+    while (currentWidth > 1 || currentHeight > 1) {
+        const uint32_t newWidth = std::max<uint32_t>(
+            1, currentWidth / 2 + currentWidth % 2
+        );
+        const uint32_t newHeight = std::max<uint32_t>(
+            1, currentHeight / 2 + currentHeight % 2
+        );
+        const size_t currentRowBytes =
+            static_cast<size_t>(currentWidth) * channels;
+        const size_t newRowBytes =
+            static_cast<size_t>(newWidth) * channels;
+        const uint64_t newPixelBytes64 =
+            static_cast<uint64_t>(newRowBytes) * newHeight;
+        if (newPixelBytes64 > maxDownsampleBytes) return false;
+
+        std::string resizedPixels(
+            static_cast<size_t>(newPixelBytes64), '\0'
+        );
+        for (uint32_t y = 0; y < newHeight; ++y) {
+            const uint32_t sourceY = y * 2;
+            const uint32_t yEnd =
+                std::min<uint32_t>(currentHeight, sourceY + 2);
+            for (uint32_t x = 0; x < newWidth; ++x) {
+                const uint32_t sourceX = x * 2;
+                const uint32_t xEnd =
+                    std::min<uint32_t>(currentWidth, sourceX + 2);
+                const uint32_t sampleCount =
+                    (yEnd - sourceY) * (xEnd - sourceX);
+                for (size_t channel = 0; channel < channels; ++channel) {
+                    uint32_t total = 0;
+                    for (uint32_t sourceRow = sourceY;
+                         sourceRow < yEnd; ++sourceRow) {
+                        for (uint32_t sourceColumn = sourceX;
+                             sourceColumn < xEnd; ++sourceColumn) {
+                            const size_t sourcePosition =
+                                static_cast<size_t>(sourceRow) *
+                                    currentRowBytes +
+                                static_cast<size_t>(sourceColumn) *
+                                    channels + channel;
+                            total += static_cast<unsigned char>(
+                                pixels[sourcePosition]
+                            );
+                        }
+                    }
+                    const size_t outputPosition =
+                        static_cast<size_t>(y) * newRowBytes +
+                        static_cast<size_t>(x) * channels + channel;
+                    resizedPixels[outputPosition] =
+                        static_cast<char>(total / sampleCount);
+                }
+            }
+        }
+
+        std::string filtered;
+        filtered.reserve(
+            static_cast<size_t>(newPixelBytes64) + newHeight
+        );
+        for (uint32_t y = 0; y < newHeight; ++y) {
+            filtered.push_back(0);
+            filtered.append(
+                resizedPixels,
+                static_cast<size_t>(y) * newRowBytes,
+                newRowBytes
+            );
+        }
+
+        uLongf compressedLength = compressBound(
+            static_cast<uLong>(filtered.size())
+        );
+        std::string compressed(
+            static_cast<size_t>(compressedLength), '\0'
+        );
+        if (compress2(
+                reinterpret_cast<Bytef*>(compressed.data()),
+                &compressedLength,
+                reinterpret_cast<const Bytef*>(filtered.data()),
+                static_cast<uLong>(filtered.size()),
+                Z_BEST_COMPRESSION
+            ) != Z_OK) {
+            return false;
+        }
+        compressed.resize(static_cast<size_t>(compressedLength));
+
+        std::vector<PngChunk> resizedChunks = chunks;
+        if (resizedChunks.empty() || resizedChunks[0].type != "IHDR" ||
+            resizedChunks[0].data.size() != 13) {
+            return false;
+        }
+        setPngUInt32(resizedChunks[0].data, 0, newWidth);
+        setPngUInt32(resizedChunks[0].data, 4, newHeight);
+        for (PngChunk& chunk : resizedChunks) {
+            if (chunk.type == "pHYs" && chunk.data.size() == 9) {
+                const uint32_t pixelsPerMeterX =
+                    readPngUInt32(chunk.data, 0);
+                const uint32_t pixelsPerMeterY =
+                    readPngUInt32(chunk.data, 4);
+                setPngUInt32(
+                    chunk.data, 0,
+                    static_cast<uint32_t>(
+                        static_cast<uint64_t>(pixelsPerMeterX) *
+                        newWidth / currentWidth
+                    )
+                );
+                setPngUInt32(
+                    chunk.data, 4,
+                    static_cast<uint32_t>(
+                        static_cast<uint64_t>(pixelsPerMeterY) *
+                        newHeight / currentHeight
+                    )
+                );
+            }
+        }
+
+        std::string candidate(source, 0, 8);
+        for (size_t i = 0; i < resizedChunks.size(); ++i) {
+            if (i == idatInsertIndex) {
+                appendPngChunk(candidate, "IDAT", compressed);
+            }
+            appendPngChunk(
+                candidate,
+                resizedChunks[i].type,
+                resizedChunks[i].data
+            );
+        }
+        if (candidate.size() < source.size()) {
+            output = std::move(candidate);
+            return true;
+        }
+
+        pixels = std::move(resizedPixels);
+        currentWidth = newWidth;
+        currentHeight = newHeight;
+    }
+    return false;
 }
 
 inline bool compressPng(
@@ -662,7 +1072,8 @@ inline bool compressPng(
         return false;
     }
 
-    std::string optimizedRows;
+    std::string greedyRows;
+    std::string dynamicRows;
     if (!filterPngScanlines(
             decoded,
             width,
@@ -670,31 +1081,42 @@ inline bool compressPng(
             colorType,
             bitDepth,
             interlace,
-            optimizedRows
+            greedyRows,
+            dynamicRows
         )) {
         result.error = "The PNG scanlines could not be safely optimized.";
         return false;
     }
 
-    uLongf optimizedRowsLength =
-        static_cast<uLongf>(optimizedRows.size());
-    uLongf compressedLength = compressBound(optimizedRowsLength);
-    std::string compressed(
-        static_cast<size_t>(compressedLength),
-        '\0'
-    );
-    const int deflateResult = compress2(
-        reinterpret_cast<Bytef*>(compressed.data()),
-        &compressedLength,
-        reinterpret_cast<const Bytef*>(optimizedRows.data()),
-        optimizedRowsLength,
-        Z_BEST_COMPRESSION
-    );
-    if (deflateResult != Z_OK) {
+    const auto deflateRows = [](const std::string& rows,
+                                std::string& compressed) {
+        uLongf compressedLength = compressBound(
+            static_cast<uLongf>(rows.size())
+        );
+        compressed.assign(static_cast<size_t>(compressedLength), '\0');
+        const int deflateResult = compress2(
+            reinterpret_cast<Bytef*>(compressed.data()),
+            &compressedLength,
+            reinterpret_cast<const Bytef*>(rows.data()),
+            static_cast<uLongf>(rows.size()),
+            Z_BEST_COMPRESSION
+        );
+        if (deflateResult != Z_OK) return false;
+        compressed.resize(static_cast<size_t>(compressedLength));
+        return true;
+    };
+
+    std::string greedyCompressed;
+    std::string dynamicCompressed;
+    if (!deflateRows(greedyRows, greedyCompressed) ||
+        !deflateRows(dynamicRows, dynamicCompressed)) {
         result.error = "The PNG image data could not be recompressed.";
         return false;
     }
-    compressed.resize(static_cast<size_t>(compressedLength));
+    const std::string& compressed =
+        dynamicCompressed.size() < greedyCompressed.size()
+            ? dynamicCompressed
+            : greedyCompressed;
 
     std::string optimized(source, 0, signature.size());
     for (size_t i = 0; i < chunks.size(); ++i) {
@@ -712,11 +1134,32 @@ inline bool compressPng(
         result.outputSize = optimized.size();
         result.reduced = true;
     } else {
-        if (!copyFile(input, output)) {
-            result.error = "Could not copy the original PNG.";
-            return false;
+        std::string downsized;
+        if (buildDownsampledPng(
+                source,
+                chunks,
+                idatInsertIndex,
+                decoded,
+                width,
+                height,
+                colorType,
+                bitDepth,
+                interlace,
+                downsized
+            )) {
+            if (!writeFile(output, downsized)) {
+                result.error = "Could not save the downsized PNG.";
+                return false;
+            }
+            result.outputSize = downsized.size();
+            result.reduced = true;
+        } else {
+            if (!copyFile(input, output)) {
+                result.error = "Could not copy the original PNG.";
+                return false;
+            }
+            result.outputSize = originalSize;
         }
-        result.outputSize = originalSize;
     }
 
     return true;
